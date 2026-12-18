@@ -23,7 +23,11 @@ describe('HTTP API', () => {
     await app.close();
   });
 
-  function get(url: string, remoteAddress = '127.0.0.1') {
+  function request(
+    url: string,
+    remoteAddress = '127.0.0.1',
+    payload?: Record<string, unknown>,
+  ) {
     return inject(
       (req, res) => {
         // Express replaces the response prototype. Keep the injected stream's capture methods.
@@ -32,9 +36,79 @@ describe('HTTP API', () => {
         }
         app.getHttpServer().emit('request', req, res);
       },
-      { method: 'GET', url, remoteAddress },
+      { method: payload ? 'POST' : 'GET', url, remoteAddress, payload },
     );
   }
+
+  const get = (url: string, remoteAddress?: string) =>
+    request(url, remoteAddress);
+  const search = (body: Record<string, unknown>, dso = 301) =>
+    request('/svitlo/addresses/' + dso, undefined, body);
+
+  it.each([301, 303])(
+    'searches in Dnipro and returns only a normalized group for %i',
+    async (dso) => {
+      upstream
+        .mockResolvedValueOnce({ data: [{ id: 10, value: 'Вулиця' }] })
+        .mockResolvedValueOnce({ data: [{ id: 20, value: '2-А' }] })
+        .mockResolvedValueOnce({
+          data:
+            dso === 301
+              ? { group: 17, subgroup: 1 }
+              : { group: 1, subgroup: 2 },
+        });
+      const streets = await search(
+        { kind: 'streets', query: '  Вул ', cityId: 88 },
+        dso,
+      );
+      expect(streets.statusCode).toBe(200);
+      expect(streets.headers['cache-control']).toBe('no-store');
+      expect(streets.json()).toEqual([{ id: 10, value: 'Вулиця' }]);
+      expect(upstream).toHaveBeenCalledWith(
+        expect.stringMatching(/addresses\/v2\/streets$/),
+        expect.objectContaining({
+          params: { query: 'Вул', cityId: 6, regionId: 3, dsoId: dso },
+        }),
+      );
+      expect(upstream.mock.calls[0][1]?.signal).toBeInstanceOf(AbortSignal);
+      const houses = await search(
+        { kind: 'houses', streetId: 10, query: '2' },
+        dso,
+      );
+      expect(houses.json()).toEqual([{ id: 20, value: '2-А' }]);
+      const group = await search(
+        { kind: 'group', streetId: 10, houseId: 20 },
+        dso,
+      );
+      expect(group.json()).toEqual({ group: dso === 301 ? '17.1' : '1.2' });
+    },
+  );
+
+  it.each([
+    { kind: 'streets', query: 'a' },
+    { kind: 'houses', streetId: -1, query: '' },
+    { kind: 'group', streetId: 1 },
+    { kind: 'other' },
+  ])('blocks invalid address searches %p', async (body) => {
+    expect((await search(body)).statusCode).toBe(400);
+    expect(upstream).not.toHaveBeenCalled();
+  });
+
+  it('distinguishes an empty list, missing subgroup and broken response', async () => {
+    upstream
+      .mockResolvedValueOnce({ data: [] })
+      .mockResolvedValueOnce({ data: 3 })
+      .mockResolvedValueOnce({ data: 'broken' });
+    expect((await search({ kind: 'streets', query: 'abc' })).json()).toEqual(
+      [],
+    );
+    expect(
+      (await search({ kind: 'group', streetId: 1, houseId: 2 })).json(),
+    ).toEqual({ group: null });
+    expect((await search({ kind: 'streets', query: 'abc' })).statusCode).toBe(
+      502,
+    );
+  });
 
   it('GET /', async () => {
     const response = await get('/');

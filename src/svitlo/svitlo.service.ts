@@ -7,6 +7,7 @@ import {
   ServiceUnavailableException,
 } from '@nestjs/common';
 import axios from 'axios';
+import { addressResult, parseSearch } from './address';
 import type {
   DsoId,
   PlannedOutagesResponse,
@@ -49,13 +50,25 @@ export class SvitloService {
     return data;
   }
 
+  async searchAddress(dsoId: DsoId, body: unknown, signal: AbortSignal) {
+    const { kind, params } = parseSearch(body);
+    const data = await this.fetchOutages(
+      '/addresses/v2/' + kind,
+      { regionId: this.regionId, cityId: 6, dsoId, ...params },
+      signal,
+    );
+    return addressResult(kind, data);
+  }
+
   private async fetchOutages(
     path: string,
-    params?: Record<string, number>,
+    params?: Record<string, number | string>,
+    signal?: AbortSignal,
   ): Promise<unknown> {
     try {
       const { data } = await axios.get<unknown>(this.baseURL + path, {
         params,
+        signal,
         timeout: 10_000,
       });
       return data;
