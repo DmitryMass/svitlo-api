@@ -4,6 +4,6 @@ import { SvitloService } from './svitlo.service';
 
 @Module({
   controllers: [SvitloController],
-  providers: [SvitloService]
+  providers: [SvitloService],
 })
 export class SvitloModule {}
